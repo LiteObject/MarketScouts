@@ -57,3 +57,52 @@ class DispatchAttempt(BaseModel):
     status: str
     attempted_at: datetime
     error: str | None = None
+
+
+class PortfolioAllocation(BaseModel):
+    asset: str
+    asset_class: AssetClass
+    target_percent: float = Field(ge=0, le=100)
+
+
+class PortfolioTarget(BaseModel):
+    allocations: list[PortfolioAllocation]
+
+
+class PortfolioHolding(BaseModel):
+    asset: str
+    asset_class: AssetClass
+    current_value_usd: float = Field(ge=0)
+
+
+class PortfolioCurrent(BaseModel):
+    holdings: list[PortfolioHolding]
+
+
+class PortfolioDriftObservation(BaseModel):
+    asset: str
+    asset_class: AssetClass
+    target_percent: float
+    current_percent: float
+    drift_percent: float
+    direction: Direction
+    current_value_usd: float
+    total_current_value_usd: float
+
+
+class StoredRawEvent(RawEvent):
+    id: int
+    inserted_at: datetime
+
+
+class StoredSignal(Signal):
+    id: int
+
+
+class StoredConsensusEvent(ConsensusEvent):
+    id: int
+    dispatched: bool
+
+
+class StoredDispatchAttempt(DispatchAttempt):
+    id: int

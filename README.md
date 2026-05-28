@@ -23,6 +23,17 @@ python -m marketscouts status
 
 The app falls back to `config/agents.example.yaml` when `config/agents.yaml` does not exist, so `status` can still show setup guidance on a fresh checkout.
 
+## Phase 2 Loop
+
+```bash
+python -m marketscouts seed-demo-signals
+python -m marketscouts run portfolio-drift
+python -m marketscouts run consensus
+python -m marketscouts run telegram-dispatch --dry-run
+```
+
+That sequence seeds two demo scouts, writes the third portfolio-drift signal, groups the consensus, and renders the Telegram alert without sending it.
+
 ## Tests
 
 ```bash
