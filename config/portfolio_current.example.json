@@ -1,0 +1,19 @@
+{
+  "holdings": [
+    {
+      "asset": "AAPL",
+      "asset_class": "equity",
+      "current_value_usd": 42000.0
+    },
+    {
+      "asset": "MSFT",
+      "asset_class": "equity",
+      "current_value_usd": 28000.0
+    },
+    {
+      "asset": "BTC",
+      "asset_class": "crypto",
+      "current_value_usd": 30000.0
+    }
+  ]
+}

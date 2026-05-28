@@ -1,0 +1,7 @@
+anthropic
+beautifulsoup4
+httpx
+pydantic
+python-dotenv
+pyyaml
+tenacity

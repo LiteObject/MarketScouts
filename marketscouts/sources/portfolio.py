@@ -1,0 +1,1 @@
+"""Portfolio source adapter placeholder."""

@@ -1,0 +1,19 @@
+{
+  "allocations": [
+    {
+      "asset": "AAPL",
+      "asset_class": "equity",
+      "target_percent": 40.0
+    },
+    {
+      "asset": "MSFT",
+      "asset_class": "equity",
+      "target_percent": 35.0
+    },
+    {
+      "asset": "BTC",
+      "asset_class": "crypto",
+      "target_percent": 25.0
+    }
+  ]
+}

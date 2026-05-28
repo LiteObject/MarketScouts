@@ -1,0 +1,30 @@
+database_path: ~/.marketscouts/state.db
+log_dir: ~/.marketscouts/logs
+model:
+  default: claude-sonnet-4-5-20250929
+  fast: claude-haiku-4-5-20250630
+sec:
+  user_agent: MarketScouts contact@example.com
+consensus:
+  min_agree: 3
+  window_days: 7
+  cooldown_hours: 72
+scouts:
+  insider_buys:
+    enabled: true
+    min_buy_usd: 100000
+  institutional_holdings:
+    enabled: true
+    min_change_usd: 50000000
+  fed_tone:
+    enabled: true
+    lookback_days: 7
+  onchain_whales:
+    enabled: true
+    min_transfer_usd: 5000000
+  portfolio_drift:
+    enabled: true
+    drift_threshold_pp: 5.0
+dispatch:
+  telegram_enabled: true
+  dry_run: false
