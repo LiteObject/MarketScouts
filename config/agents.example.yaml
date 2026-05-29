@@ -1,8 +1,14 @@
 database_path: ~/.marketscouts/state.db
 log_dir: ~/.marketscouts/logs
 model:
-  default: claude-sonnet-4-5-20250929
-  fast: claude-haiku-4-5-20250630
+  provider: ollama
+  default: llama3.1:8b-instruct
+  fast: llama3.2:3b-instruct
+  timeout_seconds: 120
+  ollama:
+    base_url: http://localhost:11434
+  anthropic:
+    api_key_env: ANTHROPIC_API_KEY
 sec:
   user_agent: MarketScouts contact@example.com
 consensus:

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable, Sequence
+from typing import Sequence
 
 from .models import (
     AssetClass,
@@ -14,7 +14,6 @@ from .models import (
     RawEvent,
     Signal,
     StoredConsensusEvent,
-    StoredDispatchAttempt,
     StoredRawEvent,
     StoredSignal,
 )

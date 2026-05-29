@@ -31,6 +31,7 @@ class RuntimeConfig:
     log_dir: Path
     model: dict[str, Any]
     sec: dict[str, Any]
+    onchain: dict[str, Any]
     consensus: dict[str, Any]
     scouts: dict[str, dict[str, Any]]
     dispatch: dict[str, Any]
@@ -73,6 +74,7 @@ def load_config(
         log_dir=log_dir,
         model=dict(raw_config.get("model", {})),
         sec=dict(raw_config.get("sec", {})),
+        onchain=dict(raw_config.get("onchain", {})),
         consensus=dict(raw_config.get("consensus", {})),
         scouts=dict(raw_config.get("scouts", {})),
         dispatch=dict(raw_config.get("dispatch", {})),

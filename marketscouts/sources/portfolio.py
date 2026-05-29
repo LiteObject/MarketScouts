@@ -7,7 +7,6 @@ from typing import Any
 
 from ..config import ConfigError
 from ..models import (
-    AssetClass,
     Direction,
     PortfolioCurrent,
     PortfolioDriftObservation,

@@ -1,0 +1,26 @@
+[MASTER]
+ignore=.venv
+
+[MESSAGES CONTROL]
+disable=
+    missing-module-docstring,
+    missing-class-docstring,
+    missing-function-docstring,
+    too-many-arguments,
+    too-many-positional-arguments,
+    too-many-locals,
+    too-many-instance-attributes,
+    too-few-public-methods,
+    too-many-branches,
+    too-many-nested-blocks,
+    line-too-long,
+    import-outside-toplevel,
+    duplicate-code,
+    invalid-name,
+    import-error,
+    pointless-string-statement,
+    consider-using-f-string,
+    too-many-return-statements
+
+[FORMAT]
+max-line-length=100

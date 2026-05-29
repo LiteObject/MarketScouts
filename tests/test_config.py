@@ -9,7 +9,12 @@ def test_load_config_expands_paths(tmp_path):
         f"""
 database_path: {database_path.as_posix()}
 log_dir: {log_dir.as_posix()}
-model: {{}}
+model:
+  provider: ollama
+  default: llama3.1:8b-instruct
+  fast: llama3.2:3b-instruct
+  ollama:
+    base_url: http://localhost:11434
 sec: {{}}
 consensus: {{}}
 scouts:
@@ -27,5 +32,6 @@ dispatch:
     assert config.database_path == database_path.resolve()
     assert config.log_dir == log_dir.resolve()
     assert config.enabled_scouts == ["portfolio-drift"]
+    assert config.model["provider"] == "ollama"
     assert config.telegram_enabled is True
     assert config.dry_run is True

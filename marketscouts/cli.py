@@ -3,11 +3,19 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from pathlib import Path
+from shutil import copyfile
 from typing import Any, Sequence
 
 from . import __version__
-from .config import ConfigError, RuntimeConfig, load_config, secret_is_configured
-from .db import EXPECTED_TABLES, init_db, table_names
+from .config import (
+    ConfigError,
+    PROJECT_ROOT,
+    RuntimeConfig,
+    load_config,
+    secret_is_configured,
+)
+from .db import EXPECTED_TABLES, init_db, table_names, utc_now
 from .logging import configure_logging
 
 AGENT_CHOICES = [
@@ -20,6 +28,19 @@ AGENT_CHOICES = [
     "telegram-dispatch",
 ]
 
+SETUP_FILE_SPECS: list[tuple[Path, Path]] = [
+    (Path(".env.example"), Path(".env")),
+    (Path("config/agents.example.yaml"), Path("config/agents.yaml")),
+    (
+        Path("config/portfolio_target.example.json"),
+        Path("config/portfolio_target.json"),
+    ),
+    (
+        Path("config/portfolio_current.example.json"),
+        Path("config/portfolio_current.json"),
+    ),
+]
+
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
@@ -28,6 +49,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command is None:
         parser.print_help()
         return 0
+
+    if args.command == "setup":
+        return handle_setup(args)
 
     try:
         config = load_config(args.config, args.env_file)
@@ -42,6 +66,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return handle_status(config, args.json)
     if args.command == "run":
         return handle_run(config, args)
+    if args.command == "smoke-test":
+        return handle_smoke_test(config, args)
     if args.command == "run-all-scouts":
         return handle_run_all_scouts(config, args)
     if args.command == "seed-demo-signals":
@@ -68,6 +94,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_common_options(status_parser)
 
+    setup_parser = subparsers.add_parser(
+        "setup",
+        help="Create local config files from templates without overwriting existing files.",
+    )
+    setup_parser.add_argument(
+        "--project-root",
+        default=str(PROJECT_ROOT),
+        help="Target project root that receives the generated files.",
+    )
+    setup_parser.add_argument(
+        "--template-root",
+        default=str(PROJECT_ROOT),
+        help="Template project root that provides the example files.",
+    )
+    setup_parser.add_argument(
+        "--json", action="store_true", help="Print structured JSON output."
+    )
+
     run_parser = subparsers.add_parser("run", help="Run one agent once.")
     run_parser.add_argument("agent", choices=AGENT_CHOICES)
     add_common_options(run_parser)
@@ -75,6 +119,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", help="Do not write signals or send alerts."
     )
     run_parser.add_argument("--since", help="Override lookback start as YYYY-MM-DD.")
+
+    smoke_test_parser = subparsers.add_parser(
+        "smoke-test",
+        help="Run the local deterministic setup and alert loop without live Telegram delivery.",
+    )
+    add_common_options(smoke_test_parser)
 
     run_all_parser = subparsers.add_parser(
         "run-all-scouts", help="Run all scout agents once."
@@ -136,6 +186,16 @@ def handle_status(config: RuntimeConfig, as_json: bool) -> int:
     return 0
 
 
+def handle_setup(args: argparse.Namespace) -> int:
+    template_root = Path(args.template_root).expanduser().resolve()
+    project_root = Path(args.project_root).expanduser().resolve()
+    payload = setup_project_files(
+        template_root=template_root, project_root=project_root
+    )
+    emit_setup(payload, args.json)
+    return 0 if payload["ok"] else 1
+
+
 def handle_run(config: RuntimeConfig, args: argparse.Namespace) -> int:
     effective_dry_run = bool(args.dry_run or config.dry_run)
 
@@ -153,6 +213,81 @@ def handle_run(config: RuntimeConfig, args: argparse.Namespace) -> int:
             dry_run=effective_dry_run,
         )
         print_portfolio_drift_result(result, as_json=args.json)
+        return 0
+
+    if args.agent == "insider-buys":
+        from .agents.insider_buys import print_insider_buys_result, run_insider_buys
+
+        result = run_insider_buys(
+            database_path=config.database_path,
+            min_buy_usd=float(
+                config.scouts.get("insider_buys", {}).get("min_buy_usd", 100_000)
+            ),
+            user_agent=str(
+                config.sec.get("user_agent", "MarketScouts contact@example.com")
+            ),
+            dry_run=effective_dry_run,
+        )
+        print_insider_buys_result(result, as_json=args.json)
+        return 0
+
+    if args.agent == "institutional-holdings":
+        from .agents.institutional_holdings import (
+            print_institutional_holdings_result,
+            run_institutional_holdings,
+        )
+
+        result = run_institutional_holdings(
+            database_path=config.database_path,
+            min_change_usd=float(
+                config.scouts.get("institutional_holdings", {}).get(
+                    "min_change_usd", 50_000_000
+                )
+            ),
+            user_agent=str(
+                config.sec.get("user_agent", "MarketScouts contact@example.com")
+            ),
+            dry_run=effective_dry_run,
+        )
+        print_institutional_holdings_result(result, as_json=args.json)
+        return 0
+
+    if args.agent == "fed-tone":
+        from .agents.fed_tone import print_fed_tone_result, run_fed_tone
+
+        result = run_fed_tone(
+            database_path=config.database_path,
+            lookback_days=int(
+                config.scouts.get("fed_tone", {}).get("lookback_days", 7)
+            ),
+            user_agent=str(
+                config.sec.get("user_agent", "MarketScouts contact@example.com")
+            ),
+            dry_run=effective_dry_run,
+        )
+        print_fed_tone_result(result, as_json=args.json)
+        return 0
+
+    if args.agent == "onchain-whales":
+        from .agents.onchain_whales import (
+            print_onchain_whales_result,
+            run_onchain_whales,
+        )
+
+        result = run_onchain_whales(
+            database_path=config.database_path,
+            api_key=config.onchain.get("api_key") or os.environ.get("ONCHAIN_API_KEY"),
+            dry_run=effective_dry_run,
+            lookback_hours=int(
+                config.scouts.get("onchain_whales", {}).get("lookback_hours", 24)
+            ),
+            min_transfer_usd=float(
+                config.scouts.get("onchain_whales", {}).get(
+                    "min_transfer_usd", 1_000_000
+                )
+            ),
+        )
+        print_onchain_whales_result(result, as_json=args.json)
         return 0
 
     if args.agent == "consensus":
@@ -193,14 +328,96 @@ def handle_run(config: RuntimeConfig, args: argparse.Namespace) -> int:
     return 2
 
 
-def handle_run_all_scouts(config: RuntimeConfig, args: argparse.Namespace) -> int:
-    effective_dry_run = bool(args.dry_run or config.dry_run)
-
-    from .agents.consensus import print_consensus_result, run_consensus
+def handle_smoke_test(config: RuntimeConfig, args: argparse.Namespace) -> int:
+    from .agents.consensus import run_consensus
     from .agents.portfolio_drift import (
         print_portfolio_drift_result,
         run_portfolio_drift,
     )
+    from .agents.telegram_dispatch import (
+        print_telegram_dispatch_result,
+        run_telegram_dispatch,
+    )
+    from .demo import seed_demo_signals
+
+    smoke_started_at = utc_now()
+    init_db(config.database_path)
+    seed_result = seed_demo_signals(config.database_path, now=smoke_started_at)
+    portfolio_result = run_portfolio_drift(
+        database_path=config.database_path,
+        threshold_pp=float(
+            config.scouts.get("portfolio_drift", {}).get("drift_threshold_pp", 5.0)
+        ),
+        dry_run=False,
+        now=smoke_started_at,
+    )
+    consensus_result = run_consensus(
+        database_path=config.database_path,
+        min_agree=int(config.consensus.get("min_agree", 3)),
+        window_days=int(config.consensus.get("window_days", 7)),
+        cooldown_hours=0,
+        dry_run=False,
+        now=smoke_started_at,
+    )
+    telegram_result = run_telegram_dispatch(
+        database_path=config.database_path,
+        dry_run=True,
+        enabled=config.telegram_enabled,
+        bot_token=os.environ.get("TELEGRAM_BOT_TOKEN"),
+        chat_id=os.environ.get("TELEGRAM_CHAT_ID"),
+        now=smoke_started_at,
+    )
+
+    ok = (
+        seed_result["status"] == "seeded"
+        and portfolio_result["status"] == "signal_written"
+        and consensus_result["status"] == "consensus_created"
+        and telegram_result["status"] == "dry_run"
+    )
+
+    payload: dict[str, Any] = {
+        "agent": "smoke-test",
+        "status": "passed" if ok else "failed",
+        "ok": ok,
+        "database_path": str(config.database_path),
+        "seed_demo_signals": seed_result,
+        "portfolio_drift": portfolio_result,
+        "consensus": consensus_result,
+        "telegram_dispatch": telegram_result,
+    }
+
+    if args.json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        print("Smoke test: " + ("passed" if ok else "failed"))
+        print(f"Database: {payload['database_path']}")
+        print(
+            f"Seed demo signals: {seed_result['status']} ({len(seed_result['seeded_signals'])} signal(s))"
+        )
+        print_portfolio_drift_result(portfolio_result, as_json=False)
+        print(
+            f"Consensus: {consensus_result['status']} ({consensus_result['created_count']} group(s))"
+        )
+        print_telegram_dispatch_result(telegram_result, as_json=False)
+
+    return 0 if ok else 1
+
+
+def handle_run_all_scouts(config: RuntimeConfig, args: argparse.Namespace) -> int:
+    effective_dry_run = bool(args.dry_run or config.dry_run)
+
+    from .agents.consensus import print_consensus_result, run_consensus
+    from .agents.fed_tone import print_fed_tone_result, run_fed_tone
+    from .agents.insider_buys import print_insider_buys_result, run_insider_buys
+    from .agents.institutional_holdings import (
+        print_institutional_holdings_result,
+        run_institutional_holdings,
+    )
+    from .agents.portfolio_drift import (
+        print_portfolio_drift_result,
+        run_portfolio_drift,
+    )
+    from .agents.onchain_whales import print_onchain_whales_result, run_onchain_whales
     from .agents.telegram_dispatch import (
         print_telegram_dispatch_result,
         run_telegram_dispatch,
@@ -212,6 +429,47 @@ def handle_run_all_scouts(config: RuntimeConfig, args: argparse.Namespace) -> in
             config.scouts.get("portfolio_drift", {}).get("drift_threshold_pp", 5.0)
         ),
         dry_run=effective_dry_run,
+    )
+    insider_result = run_insider_buys(
+        database_path=config.database_path,
+        min_buy_usd=float(
+            config.scouts.get("insider_buys", {}).get("min_buy_usd", 100_000)
+        ),
+        user_agent=str(
+            config.sec.get("user_agent", "MarketScouts contact@example.com")
+        ),
+        dry_run=effective_dry_run,
+    )
+    institutional_result = run_institutional_holdings(
+        database_path=config.database_path,
+        min_change_usd=float(
+            config.scouts.get("institutional_holdings", {}).get(
+                "min_change_usd", 50_000_000
+            )
+        ),
+        user_agent=str(
+            config.sec.get("user_agent", "MarketScouts contact@example.com")
+        ),
+        dry_run=effective_dry_run,
+    )
+    fed_result = run_fed_tone(
+        database_path=config.database_path,
+        lookback_days=int(config.scouts.get("fed_tone", {}).get("lookback_days", 7)),
+        user_agent=str(
+            config.sec.get("user_agent", "MarketScouts contact@example.com")
+        ),
+        dry_run=effective_dry_run,
+    )
+    onchain_result = run_onchain_whales(
+        database_path=config.database_path,
+        api_key=config.onchain.get("api_key") or os.environ.get("ONCHAIN_API_KEY"),
+        dry_run=effective_dry_run,
+        lookback_hours=int(
+            config.scouts.get("onchain_whales", {}).get("lookback_hours", 24)
+        ),
+        min_transfer_usd=float(
+            config.scouts.get("onchain_whales", {}).get("min_transfer_usd", 1_000_000)
+        ),
     )
     consensus_result = run_consensus(
         database_path=config.database_path,
@@ -234,6 +492,10 @@ def handle_run_all_scouts(config: RuntimeConfig, args: argparse.Namespace) -> in
                 {
                     "agent": "run-all-scouts",
                     "portfolio_drift": portfolio_result,
+                    "insider_buys": insider_result,
+                    "institutional_holdings": institutional_result,
+                    "fed_tone": fed_result,
+                    "onchain_whales": onchain_result,
                     "consensus": consensus_result,
                     "telegram_dispatch": telegram_result,
                 },
@@ -243,6 +505,10 @@ def handle_run_all_scouts(config: RuntimeConfig, args: argparse.Namespace) -> in
         )
     else:
         print_portfolio_drift_result(portfolio_result, as_json=False)
+        print_insider_buys_result(insider_result, as_json=False)
+        print_institutional_holdings_result(institutional_result, as_json=False)
+        print_fed_tone_result(fed_result, as_json=False)
+        print_onchain_whales_result(onchain_result, as_json=False)
         print_consensus_result(consensus_result, as_json=False)
         print_telegram_dispatch_result(telegram_result, as_json=False)
 
@@ -271,6 +537,57 @@ def handle_seed_demo_signals(config: RuntimeConfig, args: argparse.Namespace) ->
             )
 
     return 0
+
+
+def setup_project_files(template_root: Path, project_root: Path) -> dict[str, Any]:
+    created_files: list[dict[str, str]] = []
+    skipped_files: list[dict[str, str]] = []
+
+    for source_rel, target_rel in SETUP_FILE_SPECS:
+        source_path = template_root / source_rel
+        target_path = project_root / target_rel
+
+        if not source_path.exists():
+            raise ConfigError(f"Template file not found: {source_path}")
+
+        if target_path.exists():
+            skipped_files.append(
+                {"source": str(source_path), "target": str(target_path)}
+            )
+            continue
+
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        copyfile(source_path, target_path)
+        created_files.append({"source": str(source_path), "target": str(target_path)})
+
+    return {
+        "agent": "setup",
+        "status": "completed",
+        "ok": True,
+        "template_root": str(template_root),
+        "project_root": str(project_root),
+        "created_count": len(created_files),
+        "skipped_count": len(skipped_files),
+        "created_files": created_files,
+        "skipped_files": skipped_files,
+    }
+
+
+def emit_setup(payload: dict[str, Any], as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return
+
+    print(f"Project root: {payload['project_root']}")
+    print(f"Templates: {payload['template_root']}")
+    print(
+        f"Created: {payload['created_count']} file(s), skipped: {payload['skipped_count']} existing file(s)"
+    )
+    for item in payload.get("created_files", []):
+        print(f"- created {item['target']}")
+    for item in payload.get("skipped_files", []):
+        print(f"- kept existing {item['target']}")
+    print("Re-running setup is safe: existing files are preserved.")
 
 
 def emit(payload: dict[str, Any], as_json: bool) -> None:

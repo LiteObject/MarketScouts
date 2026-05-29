@@ -49,6 +49,14 @@ def build_telegram_message(
             + ", ".join(str(signal_id) for signal_id in consensus.signal_ids)
         )
 
+    if signals:
+        lines.append("")
+        lines.append("Signals:")
+        for signal in signals[:5]:
+            lines.append(
+                f"- {signal.id}: {signal.scout} {signal.direction.value} ({signal.confidence}/5)"
+            )
+
     if consensus.reasons:
         lines.append("")
         lines.append("Reasons:")
@@ -85,10 +93,15 @@ def send_telegram_message(bot_token: str, chat_id: str, message: str) -> None:
         },
         timeout=20,
     )
-    response.raise_for_status()
-    payload = response.json()
-    if not payload.get("ok", False):
-        raise ConfigError(f"Telegram API returned an error: {payload}")
+    try:
+        response.raise_for_status()
+        payload = response.json()
+        if not payload.get("ok", False):
+            raise ConfigError(f"Telegram API returned an error: {payload}")
+    except ConfigError:
+        raise
+    except Exception as exc:
+        raise ConfigError(f"Telegram delivery failed: {exc}") from exc
 
 
 def serialize_attempt(
@@ -255,7 +268,7 @@ def run_telegram_dispatch(
                         dispatch_log_id=dispatch_log_id,
                     )
                 )
-            except Exception as exc:
+            except ConfigError as exc:
                 encountered_failure = True
                 error_text = str(exc)
                 dispatch_log_id = insert_dispatch_attempt(
@@ -354,4 +367,9 @@ class TelegramDispatcher(Agent):
             now=self.now,
         )
         print_telegram_dispatch_result(result, as_json=self.as_json)
+        if not self.dry_run and result["status"] in {
+            "missing_credentials",
+            "partial_failure",
+        }:
+            return 1
         return 0

@@ -1,0 +1,26 @@
+{
+  "transactions": [
+    {
+      "symbol": "BTC",
+      "amount_usd": 12000000,
+      "timestamp": "2026-01-03T12:00:00Z",
+      "hash": "0xabc123",
+      "transfer_type": "exchange_out",
+      "from": "Coinbase",
+      "to": "Cold Storage",
+      "direction": "BULLISH",
+      "url": "https://example.com/tx/0xabc123"
+    },
+    {
+      "symbol": "BTC",
+      "amount_usd": 8000000,
+      "timestamp": "2026-01-03T13:00:00Z",
+      "hash": "0xdef456",
+      "transfer_type": "exchange_out",
+      "from_entity": "Binance",
+      "to_entity": "Self Custody",
+      "direction": "BULLISH",
+      "url": "https://example.com/tx/0xdef456"
+    }
+  ]
+}
