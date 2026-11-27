@@ -4,7 +4,7 @@ MarketScouts is a local research alert app. It collects public market signals, s
 
 It is not an automatic trading system and does not place trades.
 
-The bounded LLM classifier defaults to **DeepSeek** (`deepseek-chat`) through its OpenAI-compatible API. Ollama and Anthropic remain optional alternatives.
+The bounded LLM classifier defaults to **DeepSeek** (`deepseek-chat`) through its OpenAI-compatible API. Ollama remains available as an optional local alternative.
 
 ## Setup
 
@@ -18,13 +18,19 @@ python -m marketscouts init-db
 
 Edit `.env` and `config/agents.yaml` for local settings. Keep secrets out of git.
 
-Add your DeepSeek API key to `.env`:
+## Environment Variables
 
-```dotenv
-DEEPSEEK_API_KEY=sk-...
-```
+`setup` creates `.env` from `.env.example`. `.env` is gitignored, so secrets stay local.
 
-The key is read from the environment variable named by `model.deepseek.api_key_env` (default `DEEPSEEK_API_KEY`). To use Ollama or Anthropic instead, change `model.provider` in `config/agents.yaml` and set the matching provider section; no code changes are required.
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `DEEPSEEK_API_KEY` | For LLM classification | Authenticates the default DeepSeek provider (`deepseek-chat`). Without it, scouts keep their deterministic results. |
+| `TELEGRAM_BOT_TOKEN` | For live Telegram alerts | Bot token used by `telegram-dispatch`. |
+| `TELEGRAM_CHAT_ID` | For live Telegram alerts | Destination chat or channel ID. Dry runs work without both Telegram values. |
+| `ONCHAIN_API_KEY` | Optional | Whale Alert API key for the on-chain whale scout. Without it, that scout reports `skipped_no_api_key`. |
+| `WHALE_ALERT_API_KEY` | Optional | Legacy alias for `ONCHAIN_API_KEY`; either name works. |
+
+The DeepSeek key is read from the variable named by `model.deepseek.api_key_env` (default `DEEPSEEK_API_KEY`). To use Ollama instead, change `model.provider` to `ollama` in `config/agents.yaml`; no code changes are required.
 
 ## LLM Classification
 

@@ -8,11 +8,9 @@ model:
   deepseek:
     base_url: https://api.deepseek.com
     api_key_env: DEEPSEEK_API_KEY
-  # Optional alternatives: set provider to "ollama" or "anthropic".
+  # Optional local alternative: set provider to "ollama".
   ollama:
     base_url: http://localhost:11434
-  anthropic:
-    api_key_env: ANTHROPIC_API_KEY
 sec:
   user_agent: MarketScouts contact@example.com
 consensus:

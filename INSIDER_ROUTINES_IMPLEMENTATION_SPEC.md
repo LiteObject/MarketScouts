@@ -119,7 +119,7 @@ TELEGRAM_CHAT_ID=
 ONCHAIN_API_KEY=
 ```
 
-`ANTHROPIC_API_KEY` remains supported when `model.provider` is set to `anthropic`.
+Ollama remains available as an optional local provider; DeepSeek is the default.
 
 ### `config/agents.example.yaml`
 
