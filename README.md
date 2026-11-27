@@ -4,7 +4,7 @@ MarketScouts is a local research alert app. It collects public market signals, s
 
 It is not an automatic trading system and does not place trades.
 
-The bounded LLM classifier defaults to a local Ollama server, so the standard setup does not require an Anthropic key.
+The bounded LLM classifier defaults to **DeepSeek** (`deepseek-chat`) through its OpenAI-compatible API. Ollama and Anthropic remain optional alternatives.
 
 ## Setup
 
@@ -18,14 +18,19 @@ python -m marketscouts init-db
 
 Edit `.env` and `config/agents.yaml` for local settings. Keep secrets out of git.
 
-Start Ollama locally and pull the default models before running the classifier:
+Add your DeepSeek API key to `.env`:
 
-```bash
-ollama pull llama3.1:8b-instruct
-ollama pull llama3.2:3b-instruct
+```dotenv
+DEEPSEEK_API_KEY=sk-...
 ```
 
-To swap model providers or model names, edit the `model` block in `config/agents.yaml`.
+The key is read from the environment variable named by `model.deepseek.api_key_env` (default `DEEPSEEK_API_KEY`). To use Ollama or Anthropic instead, change `model.provider` in `config/agents.yaml` and set the matching provider section; no code changes are required.
+
+## LLM Classification
+
+Each scout has a `use_llm` flag. When it is `true`, the scout sends only the evidence it already collected to the configured model and uses the returned direction, confidence, and reason. If the model is unavailable, the API key is missing, or the response cannot be validated after one repair retry, the scout keeps its deterministic result instead of failing. Set `use_llm: false` per scout for fully offline operation.
+
+`smoke-test` always runs with LLM classification disabled so the local loop stays deterministic.
 
 ## Smoke Test
 
@@ -50,6 +55,8 @@ python -m marketscouts run-all-scouts
 python -m marketscouts smoke-test
 ```
 
+`run-all-scouts` skips any scout whose `scouts.<name>.enabled` flag is `false`. Running a scout explicitly with `run <agent>` ignores the flag.
+
 ## Phase 1 Commands
 
 ```bash
@@ -69,6 +76,8 @@ python -m marketscouts run telegram-dispatch --dry-run
 ```
 
 That sequence seeds two demo scouts, writes the third portfolio-drift signal, groups the consensus, and renders the Telegram alert without sending it.
+
+Raw events are written with an upsert keyed on `(source, source_id)`, so re-running a scout over an overlapping filing or feed window reuses the existing evidence row instead of failing on a unique constraint.
 
 ## Tests
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from ..config import RuntimeConfig
 from ..db import (
@@ -21,6 +21,7 @@ from ..sources.onchain import (
     load_default_onchain_provider,
 )
 from .base import Agent
+from .llm_refinement import apply_llm_result_to_payload, refine_signal_with_llm
 
 DEFAULT_ONCHAIN_ASSET = "ONCHAIN_FLOW"
 
@@ -33,6 +34,8 @@ def run_onchain_whales(
     lookback_hours: int = 24,
     min_transfer_usd: float = 1_000_000,
     now: datetime | None = None,
+    model_settings: Mapping[str, Any] | None = None,
+    use_llm: bool = False,
 ) -> dict[str, Any]:
     started_at = now or utc_now()
     run_id = start_agent_run(database_path, "onchain-whales", started_at)
@@ -100,6 +103,15 @@ def run_onchain_whales(
                 filtered_transfers=filtered_transfers,
                 raw_event_rows=raw_event_rows,
                 started_at=started_at,
+            )
+            signal, llm_metadata = refine_signal_with_llm(
+                signal,
+                _onchain_evidence(filtered_transfers),
+                enabled=use_llm,
+                model_settings=model_settings,
+            )
+            signal_payload = apply_llm_result_to_payload(
+                signal_payload, signal, llm_metadata
             )
             if not dry_run:
                 signal_id = insert_signal(database_path, signal)
@@ -185,6 +197,8 @@ class OnchainWhalesScout(Agent):
             lookback_hours=int(scout_config.get("lookback_hours", 24)),
             min_transfer_usd=float(scout_config.get("min_transfer_usd", 1_000_000)),
             now=self.now,
+            model_settings=self.config.model,
+            use_llm=bool(scout_config.get("use_llm", False)),
         )
         print_onchain_whales_result(result, as_json=self.as_json)
         return 0
@@ -271,6 +285,27 @@ def _build_onchain_signal(
         },
     }
     return signal, payload
+
+
+def _onchain_evidence(transfers: Sequence[OnchainTransfer]) -> dict[str, Any]:
+    return {
+        "scout": "onchain-whales",
+        "asset_class": AssetClass.crypto.value,
+        "transfer_count": len(transfers),
+        "transfers": [
+            {
+                "asset": transfer.asset,
+                "amount_usd": transfer.amount_usd,
+                "timestamp": format_datetime(transfer.timestamp),
+                "transaction_hash": transfer.transaction_hash,
+                "transfer_type": transfer.transfer_type,
+                "from_entity": transfer.from_entity,
+                "to_entity": transfer.to_entity,
+                "direction": classify_transfer_direction(transfer).value,
+            }
+            for transfer in list(transfers)[:25]
+        ],
+    }
 
 
 def _transfer_to_raw_event(transfer: OnchainTransfer) -> RawEvent:

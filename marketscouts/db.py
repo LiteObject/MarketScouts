@@ -139,6 +139,14 @@ def insert_raw_event(
                 source, source_id, asset, asset_class, event_type,
                 occurred_at, url, payload_json, inserted_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(source, source_id) DO UPDATE SET
+                asset = excluded.asset,
+                asset_class = excluded.asset_class,
+                event_type = excluded.event_type,
+                occurred_at = excluded.occurred_at,
+                url = excluded.url,
+                payload_json = excluded.payload_json
+            RETURNING id
             """,
             (
                 raw_event.source,
@@ -152,7 +160,8 @@ def insert_raw_event(
                 format_datetime(inserted_at),
             ),
         )
-        return int(cursor.lastrowid)
+        row = cursor.fetchone()
+        return int(row["id"])
 
 
 def insert_signal(database_path: Path, signal: Signal) -> int:

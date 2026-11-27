@@ -16,13 +16,23 @@ from .models import Direction
 
 PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
 DEFAULT_PROMPT_NAME = "scout_classification"
-DEFAULT_PROVIDER_NAME = "ollama"
-DEFAULT_MODEL_NAME = "qwen3.6:27b"
-DEFAULT_FAST_MODEL_NAME = "qwen3.5:latest"
+DEFAULT_PROVIDER_NAME = "deepseek"
+DEFAULT_DEEPSEEK_MODEL = "deepseek-chat"
+DEFAULT_DEEPSEEK_FAST_MODEL = "deepseek-chat"
+DEFAULT_OLLAMA_MODEL = "qwen3.6:27b"
+DEFAULT_OLLAMA_FAST_MODEL = "qwen3.5:latest"
+DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-5"
+DEFAULT_ANTHROPIC_FAST_MODEL = "claude-haiku-4-5"
+DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434"
 DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com"
+DEFAULT_DEEPSEEK_API_KEY_ENV = "DEEPSEEK_API_KEY"
 DEFAULT_ANTHROPIC_API_KEY_ENV = "ANTHROPIC_API_KEY"
 DEFAULT_TIMEOUT_SECONDS = 120.0
+
+# Backwards-compatible aliases for callers that import the old names.
+DEFAULT_MODEL_NAME = DEFAULT_DEEPSEEK_MODEL
+DEFAULT_FAST_MODEL_NAME = DEFAULT_DEEPSEEK_FAST_MODEL
 
 
 class LLMUnavailableError(RuntimeError):
@@ -144,6 +154,7 @@ def classify_bounded_json(
         model=model,
         model_settings=model_settings,
         use_fast=use_fast,
+        provider=effective_provider,
     )
     effective_base_url = resolve_base_url(
         provider=effective_provider,
@@ -162,16 +173,24 @@ def classify_bounded_json(
         api_key_env=api_key_env,
     )
 
-    if effective_provider not in {"ollama", "anthropic"}:
+    if effective_provider not in {"ollama", "anthropic", "deepseek"}:
         if fallback is not None:
             return fallback(evidence_json)
         raise LLMUnavailableError(f"Unsupported LLM provider: {effective_provider}")
 
-    if effective_provider == "anthropic" and not effective_api_key and client is None:
+    if (
+        effective_provider in {"anthropic", "deepseek"}
+        and not effective_api_key
+        and client is None
+    ):
+        provider_label = {
+            "anthropic": "Anthropic",
+            "deepseek": "DeepSeek",
+        }[effective_provider]
         if fallback is not None:
             return fallback(evidence_json)
         raise LLMUnavailableError(
-            "Anthropic provider selected but no API key was configured."
+            f"{provider_label} provider selected but no API key was configured."
         )
 
     effective_client = client or _build_llm_client(
@@ -228,6 +247,8 @@ def resolve_provider_name(
     aliases = {
         "claude": "anthropic",
         "anthropic": "anthropic",
+        "deepseek": "deepseek",
+        "deep-seek": "deepseek",
         "ollama": "ollama",
     }
     return aliases.get(candidate, candidate)
@@ -238,6 +259,7 @@ def resolve_model_name(
     model_settings: Mapping[str, Any] | None = None,
     *,
     use_fast: bool = False,
+    provider: str | None = None,
 ) -> str:
     if model:
         return model
@@ -248,7 +270,16 @@ def resolve_model_name(
         if model_settings.get("default"):
             return str(model_settings["default"])
 
-    return DEFAULT_FAST_MODEL_NAME if use_fast else DEFAULT_MODEL_NAME
+    return _default_model_name(provider, use_fast=use_fast)
+
+
+def _default_model_name(provider: str | None, *, use_fast: bool) -> str:
+    effective_provider = resolve_provider_name(provider)
+    if effective_provider == "ollama":
+        return DEFAULT_OLLAMA_FAST_MODEL if use_fast else DEFAULT_OLLAMA_MODEL
+    if effective_provider == "anthropic":
+        return DEFAULT_ANTHROPIC_FAST_MODEL if use_fast else DEFAULT_ANTHROPIC_MODEL
+    return DEFAULT_DEEPSEEK_FAST_MODEL if use_fast else DEFAULT_DEEPSEEK_MODEL
 
 
 def resolve_base_url(
@@ -267,6 +298,8 @@ def resolve_base_url(
 
     if provider == "anthropic":
         return DEFAULT_ANTHROPIC_BASE_URL
+    if provider == "deepseek":
+        return DEFAULT_DEEPSEEK_BASE_URL
     return DEFAULT_OLLAMA_BASE_URL
 
 
@@ -278,15 +311,20 @@ def resolve_api_key(
 ) -> str | None:
     if api_key:
         return api_key
-    if provider != "anthropic":
+    if provider == "ollama":
         return None
 
+    default_env = (
+        DEFAULT_DEEPSEEK_API_KEY_ENV
+        if provider == "deepseek"
+        else DEFAULT_ANTHROPIC_API_KEY_ENV
+    )
     provider_settings = _resolve_provider_settings(provider, model_settings)
     env_name = (
         api_key_env
         or _string_setting(provider_settings, "api_key_env")
         or _string_setting(model_settings, "api_key_env")
-        or DEFAULT_ANTHROPIC_API_KEY_ENV
+        or default_env
     )
     return os.environ.get(env_name) or None
 
@@ -353,7 +391,7 @@ def _build_llm_client(
     base_url: str | None = None,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> Any | None:
-    if provider not in {"ollama", "anthropic"}:
+    if provider not in {"ollama", "anthropic", "deepseek"}:
         return None
 
     return _LLMHttpClient(
@@ -414,6 +452,14 @@ class _LLMMessages:
                 temperature=temperature,
                 messages=messages,
             )
+        if self.provider == "deepseek":
+            return self._create_deepseek_response(
+                model=model,
+                max_tokens=max_tokens,
+                system=system,
+                temperature=temperature,
+                messages=messages,
+            )
         raise LLMUnavailableError(f"Unsupported LLM provider: {self.provider}")
 
     def _create_ollama_response(
@@ -441,6 +487,40 @@ class _LLMMessages:
         response = _post_json(
             f"{(self.base_url or DEFAULT_OLLAMA_BASE_URL).rstrip('/')}/api/chat",
             payload,
+            timeout_seconds=self.timeout_seconds,
+        )
+        return SimpleNamespace(
+            content=[{"text": _extract_http_response_text(response)}]
+        )
+
+    def _create_deepseek_response(
+        self,
+        *,
+        model: str,
+        max_tokens: int,
+        system: str,
+        temperature: float,
+        messages: list[dict[str, str]],
+    ) -> Any:
+        payload = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system},
+                *messages,
+            ],
+            "stream": False,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "response_format": {"type": "json_object"},
+        }
+        headers = {
+            "Authorization": f"Bearer {self.api_key or ''}",
+            "Content-Type": "application/json",
+        }
+        response = _post_json(
+            f"{(self.base_url or DEFAULT_DEEPSEEK_BASE_URL).rstrip('/')}/chat/completions",
+            payload,
+            headers=headers,
             timeout_seconds=self.timeout_seconds,
         )
         return SimpleNamespace(
@@ -495,7 +575,7 @@ def _post_json(
             _raise_for_status(response)
             return response
     except httpx.HTTPError as exc:
-        raise LLMClassificationError("LLM provider request failed.") from exc
+        raise LLMClassificationError(f"LLM provider request failed: {exc}") from exc
 
 
 def _raise_for_status(response: Any) -> None:

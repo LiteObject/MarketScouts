@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 from shutil import copyfile
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from . import __version__
 from .config import (
@@ -13,6 +13,7 @@ from .config import (
     PROJECT_ROOT,
     RuntimeConfig,
     load_config,
+    resolve_project_path,
     secret_is_configured,
 )
 from .db import EXPECTED_TABLES, init_db, table_names, utc_now
@@ -175,6 +176,22 @@ def handle_status(config: RuntimeConfig, as_json: bool) -> int:
         "database_initialized": EXPECTED_TABLES.issubset(existing_tables),
         "log_dir": str(config.log_dir),
         "enabled_scouts": config.enabled_scouts,
+        "model": {
+            "provider": config.model.get("provider", "deepseek"),
+            "default": config.model.get("default"),
+            "fast": config.model.get("fast"),
+            "use_llm_scouts": [
+                slug
+                for key, slug in (
+                    ("insider_buys", "insider-buys"),
+                    ("institutional_holdings", "institutional-holdings"),
+                    ("fed_tone", "fed-tone"),
+                    ("onchain_whales", "onchain-whales"),
+                    ("portfolio_drift", "portfolio-drift"),
+                )
+                if config.scouts.get(key, {}).get("use_llm", False)
+            ],
+        },
         "dispatch": {
             "telegram_enabled": config.telegram_enabled,
             "dry_run": config.dry_run,
@@ -205,12 +222,15 @@ def handle_run(config: RuntimeConfig, args: argparse.Namespace) -> int:
             run_portfolio_drift,
         )
 
+        scout_config = config.scouts.get("portfolio_drift", {})
         result = run_portfolio_drift(
             database_path=config.database_path,
-            threshold_pp=float(
-                config.scouts.get("portfolio_drift", {}).get("drift_threshold_pp", 5.0)
-            ),
+            threshold_pp=float(scout_config.get("drift_threshold_pp", 5.0)),
             dry_run=effective_dry_run,
+            target_path=resolve_project_path(scout_config.get("target_path")),
+            current_path=resolve_project_path(scout_config.get("current_path")),
+            model_settings=config.model,
+            use_llm=bool(scout_config.get("use_llm", False)),
         )
         print_portfolio_drift_result(result, as_json=args.json)
         return 0
@@ -218,15 +238,16 @@ def handle_run(config: RuntimeConfig, args: argparse.Namespace) -> int:
     if args.agent == "insider-buys":
         from .agents.insider_buys import print_insider_buys_result, run_insider_buys
 
+        scout_config = config.scouts.get("insider_buys", {})
         result = run_insider_buys(
             database_path=config.database_path,
-            min_buy_usd=float(
-                config.scouts.get("insider_buys", {}).get("min_buy_usd", 100_000)
-            ),
+            min_buy_usd=float(scout_config.get("min_buy_usd", 100_000)),
             user_agent=str(
                 config.sec.get("user_agent", "MarketScouts contact@example.com")
             ),
             dry_run=effective_dry_run,
+            model_settings=config.model,
+            use_llm=bool(scout_config.get("use_llm", False)),
         )
         print_insider_buys_result(result, as_json=args.json)
         return 0
@@ -237,17 +258,16 @@ def handle_run(config: RuntimeConfig, args: argparse.Namespace) -> int:
             run_institutional_holdings,
         )
 
+        scout_config = config.scouts.get("institutional_holdings", {})
         result = run_institutional_holdings(
             database_path=config.database_path,
-            min_change_usd=float(
-                config.scouts.get("institutional_holdings", {}).get(
-                    "min_change_usd", 50_000_000
-                )
-            ),
+            min_change_usd=float(scout_config.get("min_change_usd", 50_000_000)),
             user_agent=str(
                 config.sec.get("user_agent", "MarketScouts contact@example.com")
             ),
             dry_run=effective_dry_run,
+            model_settings=config.model,
+            use_llm=bool(scout_config.get("use_llm", False)),
         )
         print_institutional_holdings_result(result, as_json=args.json)
         return 0
@@ -255,15 +275,16 @@ def handle_run(config: RuntimeConfig, args: argparse.Namespace) -> int:
     if args.agent == "fed-tone":
         from .agents.fed_tone import print_fed_tone_result, run_fed_tone
 
+        scout_config = config.scouts.get("fed_tone", {})
         result = run_fed_tone(
             database_path=config.database_path,
-            lookback_days=int(
-                config.scouts.get("fed_tone", {}).get("lookback_days", 7)
-            ),
+            lookback_days=int(scout_config.get("lookback_days", 7)),
             user_agent=str(
                 config.sec.get("user_agent", "MarketScouts contact@example.com")
             ),
             dry_run=effective_dry_run,
+            model_settings=config.model,
+            use_llm=bool(scout_config.get("use_llm", False)),
         )
         print_fed_tone_result(result, as_json=args.json)
         return 0
@@ -274,18 +295,17 @@ def handle_run(config: RuntimeConfig, args: argparse.Namespace) -> int:
             run_onchain_whales,
         )
 
+        scout_config = config.scouts.get("onchain_whales", {})
         result = run_onchain_whales(
             database_path=config.database_path,
-            api_key=config.onchain.get("api_key") or os.environ.get("ONCHAIN_API_KEY"),
+            api_key=config.onchain.get("api_key")
+            or os.environ.get("ONCHAIN_API_KEY")
+            or os.environ.get("WHALE_ALERT_API_KEY"),
             dry_run=effective_dry_run,
-            lookback_hours=int(
-                config.scouts.get("onchain_whales", {}).get("lookback_hours", 24)
-            ),
-            min_transfer_usd=float(
-                config.scouts.get("onchain_whales", {}).get(
-                    "min_transfer_usd", 1_000_000
-                )
-            ),
+            lookback_hours=int(scout_config.get("lookback_hours", 24)),
+            min_transfer_usd=float(scout_config.get("min_transfer_usd", 1_000_000)),
+            model_settings=config.model,
+            use_llm=bool(scout_config.get("use_llm", False)),
         )
         print_onchain_whales_result(result, as_json=args.json)
         return 0
@@ -350,6 +370,7 @@ def handle_smoke_test(config: RuntimeConfig, args: argparse.Namespace) -> int:
         ),
         dry_run=False,
         now=smoke_started_at,
+        use_llm=False,
     )
     consensus_result = run_consensus(
         database_path=config.database_path,
@@ -423,54 +444,86 @@ def handle_run_all_scouts(config: RuntimeConfig, args: argparse.Namespace) -> in
         run_telegram_dispatch,
     )
 
-    portfolio_result = run_portfolio_drift(
-        database_path=config.database_path,
-        threshold_pp=float(
-            config.scouts.get("portfolio_drift", {}).get("drift_threshold_pp", 5.0)
-        ),
-        dry_run=effective_dry_run,
-    )
-    insider_result = run_insider_buys(
-        database_path=config.database_path,
-        min_buy_usd=float(
-            config.scouts.get("insider_buys", {}).get("min_buy_usd", 100_000)
-        ),
-        user_agent=str(
-            config.sec.get("user_agent", "MarketScouts contact@example.com")
-        ),
-        dry_run=effective_dry_run,
-    )
-    institutional_result = run_institutional_holdings(
-        database_path=config.database_path,
-        min_change_usd=float(
-            config.scouts.get("institutional_holdings", {}).get(
-                "min_change_usd", 50_000_000
-            )
-        ),
-        user_agent=str(
-            config.sec.get("user_agent", "MarketScouts contact@example.com")
-        ),
-        dry_run=effective_dry_run,
-    )
-    fed_result = run_fed_tone(
-        database_path=config.database_path,
-        lookback_days=int(config.scouts.get("fed_tone", {}).get("lookback_days", 7)),
-        user_agent=str(
-            config.sec.get("user_agent", "MarketScouts contact@example.com")
-        ),
-        dry_run=effective_dry_run,
-    )
-    onchain_result = run_onchain_whales(
-        database_path=config.database_path,
-        api_key=config.onchain.get("api_key") or os.environ.get("ONCHAIN_API_KEY"),
-        dry_run=effective_dry_run,
-        lookback_hours=int(
-            config.scouts.get("onchain_whales", {}).get("lookback_hours", 24)
-        ),
-        min_transfer_usd=float(
-            config.scouts.get("onchain_whales", {}).get("min_transfer_usd", 1_000_000)
-        ),
-    )
+    def disabled(agent: str) -> dict[str, Any]:
+        return {"agent": agent, "status": "disabled"}
+
+    portfolio_config = config.scout_settings("portfolio_drift")
+    if config.scout_enabled("portfolio_drift"):
+        portfolio_result = run_portfolio_drift(
+            database_path=config.database_path,
+            threshold_pp=float(portfolio_config.get("drift_threshold_pp", 5.0)),
+            dry_run=effective_dry_run,
+            target_path=resolve_project_path(portfolio_config.get("target_path")),
+            current_path=resolve_project_path(portfolio_config.get("current_path")),
+            model_settings=config.model,
+            use_llm=bool(portfolio_config.get("use_llm", False)),
+        )
+    else:
+        portfolio_result = disabled("portfolio-drift")
+
+    insider_config = config.scout_settings("insider_buys")
+    if config.scout_enabled("insider_buys"):
+        insider_result = run_insider_buys(
+            database_path=config.database_path,
+            min_buy_usd=float(insider_config.get("min_buy_usd", 100_000)),
+            user_agent=str(
+                config.sec.get("user_agent", "MarketScouts contact@example.com")
+            ),
+            dry_run=effective_dry_run,
+            model_settings=config.model,
+            use_llm=bool(insider_config.get("use_llm", False)),
+        )
+    else:
+        insider_result = disabled("insider-buys")
+
+    institutional_config = config.scout_settings("institutional_holdings")
+    if config.scout_enabled("institutional_holdings"):
+        institutional_result = run_institutional_holdings(
+            database_path=config.database_path,
+            min_change_usd=float(
+                institutional_config.get("min_change_usd", 50_000_000)
+            ),
+            user_agent=str(
+                config.sec.get("user_agent", "MarketScouts contact@example.com")
+            ),
+            dry_run=effective_dry_run,
+            model_settings=config.model,
+            use_llm=bool(institutional_config.get("use_llm", False)),
+        )
+    else:
+        institutional_result = disabled("institutional-holdings")
+
+    fed_config = config.scout_settings("fed_tone")
+    if config.scout_enabled("fed_tone"):
+        fed_result = run_fed_tone(
+            database_path=config.database_path,
+            lookback_days=int(fed_config.get("lookback_days", 7)),
+            user_agent=str(
+                config.sec.get("user_agent", "MarketScouts contact@example.com")
+            ),
+            dry_run=effective_dry_run,
+            model_settings=config.model,
+            use_llm=bool(fed_config.get("use_llm", False)),
+        )
+    else:
+        fed_result = disabled("fed-tone")
+
+    onchain_config = config.scout_settings("onchain_whales")
+    if config.scout_enabled("onchain_whales"):
+        onchain_result = run_onchain_whales(
+            database_path=config.database_path,
+            api_key=config.onchain.get("api_key")
+            or os.environ.get("ONCHAIN_API_KEY")
+            or os.environ.get("WHALE_ALERT_API_KEY"),
+            dry_run=effective_dry_run,
+            lookback_hours=int(onchain_config.get("lookback_hours", 24)),
+            min_transfer_usd=float(onchain_config.get("min_transfer_usd", 1_000_000)),
+            model_settings=config.model,
+            use_llm=bool(onchain_config.get("use_llm", False)),
+        )
+    else:
+        onchain_result = disabled("onchain-whales")
+
     consensus_result = run_consensus(
         database_path=config.database_path,
         min_agree=int(config.consensus.get("min_agree", 3)),
@@ -504,11 +557,19 @@ def handle_run_all_scouts(config: RuntimeConfig, args: argparse.Namespace) -> in
             )
         )
     else:
-        print_portfolio_drift_result(portfolio_result, as_json=False)
-        print_insider_buys_result(insider_result, as_json=False)
-        print_institutional_holdings_result(institutional_result, as_json=False)
-        print_fed_tone_result(fed_result, as_json=False)
-        print_onchain_whales_result(onchain_result, as_json=False)
+        print_scout_result(
+            portfolio_result, "Portfolio drift", print_portfolio_drift_result
+        )
+        print_scout_result(insider_result, "Insider buys", print_insider_buys_result)
+        print_scout_result(
+            institutional_result,
+            "Institutional holdings",
+            print_institutional_holdings_result,
+        )
+        print_scout_result(fed_result, "Fed tone", print_fed_tone_result)
+        print_scout_result(
+            onchain_result, "On-chain whales", print_onchain_whales_result
+        )
         print_consensus_result(consensus_result, as_json=False)
         print_telegram_dispatch_result(telegram_result, as_json=False)
 
@@ -588,6 +649,17 @@ def emit_setup(payload: dict[str, Any], as_json: bool) -> None:
     for item in payload.get("skipped_files", []):
         print(f"- kept existing {item['target']}")
     print("Re-running setup is safe: existing files are preserved.")
+
+
+def print_scout_result(
+    result: dict[str, Any],
+    label: str,
+    printer: Callable[..., None],
+) -> None:
+    if result.get("status") == "disabled":
+        print(f"{label}: disabled in config.")
+        return
+    printer(result, as_json=False)
 
 
 def emit(payload: dict[str, Any], as_json: bool) -> None:

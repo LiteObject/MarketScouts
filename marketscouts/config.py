@@ -41,10 +41,16 @@ class RuntimeConfig:
     @property
     def enabled_scouts(self) -> list[str]:
         enabled: list[str] = []
-        for key, settings in self.scouts.items():
-            if settings.get("enabled", False):
+        for key in self.scouts:
+            if self.scout_enabled(key):
                 enabled.append(SCOUT_SLUGS.get(key, key.replace("_", "-")))
         return enabled
+
+    def scout_settings(self, key: str) -> dict[str, Any]:
+        return dict(self.scouts.get(key, {}))
+
+    def scout_enabled(self, key: str) -> bool:
+        return bool(self.scouts.get(key, {}).get("enabled", False))
 
     @property
     def telegram_enabled(self) -> bool:
@@ -131,6 +137,16 @@ def load_env_file(path: Path) -> None:
 
 def expand_path(value: str | Path) -> Path:
     return Path(value).expanduser().resolve()
+
+
+def resolve_project_path(value: str | Path | None) -> Path | None:
+    """Resolve an optional config path relative to the project root."""
+    if value is None:
+        return None
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    return path.resolve()
 
 
 def secret_is_configured(name: str) -> bool:

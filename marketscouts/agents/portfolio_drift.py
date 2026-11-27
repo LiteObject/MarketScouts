@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 from uuid import uuid4
 
-from ..config import RuntimeConfig
+from ..config import RuntimeConfig, resolve_project_path
 from ..db import (
     finish_agent_run,
     format_datetime,
@@ -21,6 +21,7 @@ from ..sources.portfolio import (
     load_portfolio_inputs,
 )
 from .base import Agent
+from .llm_refinement import refine_signal_with_llm
 
 
 def confidence_for_drift(abs_drift_percent: float) -> int:
@@ -47,12 +48,14 @@ def serialize_observation(observation) -> dict[str, Any]:
 
 
 def serialize_signal(
-    signal_id: int | None, signal: Signal | None
+    signal_id: int | None,
+    signal: Signal | None,
+    llm_metadata: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     if signal is None:
         return None
 
-    return {
+    payload = {
         "id": signal_id,
         "scout": signal.scout,
         "asset": signal.asset,
@@ -63,6 +66,9 @@ def serialize_signal(
         "evidence_ids": list(signal.evidence_ids),
         "created_at": format_datetime(signal.created_at),
     }
+    if llm_metadata is not None:
+        payload["llm"] = dict(llm_metadata)
+    return payload
 
 
 def persist_portfolio_raw_events(
@@ -168,6 +174,8 @@ def run_portfolio_drift(
     now: datetime | None = None,
     target_path: Path | None = None,
     current_path: Path | None = None,
+    model_settings: Mapping[str, Any] | None = None,
+    use_llm: bool = False,
 ) -> dict[str, Any]:
     started_at = now or utc_now()
     run_id = start_agent_run(database_path, "portfolio-drift", started_at)
@@ -221,8 +229,14 @@ def run_portfolio_drift(
                 evidence_ids=[str(value) for value in selected_raw_event_ids],
                 created_at=started_at,
             )
+            signal, llm_metadata = refine_signal_with_llm(
+                signal,
+                _portfolio_evidence(observations, inputs),
+                enabled=use_llm,
+                model_settings=model_settings,
+            )
             signal_id = insert_signal(database_path, signal)
-            signal_record = serialize_signal(signal_id, signal)
+            signal_record = serialize_signal(signal_id, signal, llm_metadata)
 
         result: dict[str, Any] = {
             "agent": "portfolio-drift",
@@ -259,6 +273,33 @@ def run_portfolio_drift(
             database_path, run_id, "failed", finished_at=started_at, error=str(exc)
         )
         raise
+
+
+def _portfolio_evidence(observations: list, inputs: PortfolioInputs) -> dict[str, Any]:
+    return {
+        "scout": "portfolio-drift",
+        "target_path": str(inputs.target_path),
+        "current_path": str(inputs.current_path),
+        "target_allocations": [
+            {
+                "asset": allocation.asset,
+                "asset_class": allocation.asset_class.value,
+                "target_percent": allocation.target_percent,
+            }
+            for allocation in inputs.target.allocations
+        ],
+        "current_holdings": [
+            {
+                "asset": holding.asset,
+                "asset_class": holding.asset_class.value,
+                "current_value_usd": holding.current_value_usd,
+            }
+            for holding in inputs.current.holdings
+        ],
+        "observations": [
+            serialize_observation(observation) for observation in observations
+        ],
+    }
 
 
 def print_portfolio_drift_result(result: dict[str, Any], as_json: bool = False) -> None:
@@ -312,15 +353,16 @@ class PortfolioDriftScout(Agent):
         self.now = now
 
     def run(self) -> int:
+        scout_config = self.config.scouts.get("portfolio_drift", {})
         result = run_portfolio_drift(
             database_path=self.config.database_path,
-            threshold_pp=float(
-                self.config.scouts.get("portfolio_drift", {}).get(
-                    "drift_threshold_pp", 5.0
-                )
-            ),
+            threshold_pp=float(scout_config.get("drift_threshold_pp", 5.0)),
             dry_run=self.dry_run,
             now=self.now,
+            target_path=resolve_project_path(scout_config.get("target_path")),
+            current_path=resolve_project_path(scout_config.get("current_path")),
+            model_settings=self.config.model,
+            use_llm=bool(scout_config.get("use_llm", False)),
         )
         print_portfolio_drift_result(result, as_json=self.as_json)
         return 0

@@ -1,10 +1,14 @@
 database_path: ~/.marketscouts/state.db
 log_dir: ~/.marketscouts/logs
 model:
-  provider: ollama
-  default: llama3.1:8b-instruct
-  fast: llama3.2:3b-instruct
+  provider: deepseek
+  default: deepseek-chat
+  fast: deepseek-chat
   timeout_seconds: 120
+  deepseek:
+    base_url: https://api.deepseek.com
+    api_key_env: DEEPSEEK_API_KEY
+  # Optional alternatives: set provider to "ollama" or "anthropic".
   ollama:
     base_url: http://localhost:11434
   anthropic:
@@ -18,19 +22,27 @@ consensus:
 scouts:
   insider_buys:
     enabled: true
+    use_llm: true
     min_buy_usd: 100000
   institutional_holdings:
     enabled: true
+    use_llm: true
     min_change_usd: 50000000
   fed_tone:
     enabled: true
+    use_llm: true
     lookback_days: 7
   onchain_whales:
     enabled: true
+    use_llm: true
     min_transfer_usd: 5000000
   portfolio_drift:
     enabled: true
+    use_llm: true
     drift_threshold_pp: 5.0
+    # Optional project-relative or absolute portfolio file paths.
+    # target_path: config/portfolio_target.json
+    # current_path: config/portfolio_current.json
 dispatch:
   telegram_enabled: true
   dry_run: false

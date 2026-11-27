@@ -3,6 +3,7 @@ import pytest
 from marketscouts.llm import (
     BoundedClassificationResult,
     LLMClassificationError,
+    LLMUnavailableError,
     build_repair_user_prompt,
     classify_bounded_json,
     load_prompt_template,
@@ -39,11 +40,14 @@ def test_prepare_classification_request_includes_exact_evidence_payload():
     assert "Previous response" in build_repair_user_prompt(evidence_json, "bad json")
 
 
-def test_resolve_provider_and_model_defaults_to_ollama():
-    assert resolve_provider_name(None, {}) == "ollama"
+def test_resolve_provider_and_model_defaults_to_deepseek():
+    assert resolve_provider_name(None, {}) == "deepseek"
     assert resolve_provider_name("claude", {}) == "anthropic"
-    assert resolve_model_name(None, {}, use_fast=False) == "llama3.1:8b-instruct"
-    assert resolve_model_name(None, {}, use_fast=True) == "llama3.2:3b-instruct"
+    assert resolve_model_name(None, {}, use_fast=False) == "deepseek-chat"
+    assert resolve_model_name(None, {}, use_fast=True) == "deepseek-chat"
+    assert (
+        resolve_model_name(None, {}, use_fast=False, provider="ollama") == "qwen3.6:27b"
+    )
 
 
 def test_classify_bounded_json_repairs_invalid_json_once(monkeypatch):
@@ -75,6 +79,7 @@ def test_classify_bounded_json_repairs_invalid_json_once(monkeypatch):
 
     result = classify_bounded_json(
         evidence_json,
+        provider="ollama",
         prompt_name="scout_classification",
         model="fake-model",
     )
@@ -150,6 +155,7 @@ def test_classify_bounded_json_uses_fallback_when_provider_request_fails(monkeyp
 
     result = classify_bounded_json(
         evidence_json,
+        provider="ollama",
         fallback=fallback,
     )
 
@@ -176,11 +182,57 @@ def test_classify_bounded_json_raises_after_retry_when_response_stays_invalid(
     with pytest.raises(LLMClassificationError):
         classify_bounded_json(
             evidence_json,
+            provider="ollama",
             prompt_name="scout_classification",
             model="fake-model",
         )
 
     assert len(calls) == 2
+
+
+def test_classify_bounded_json_supports_deepseek_provider(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    evidence_json = '{"asset":"AAPL","supporting_evidence_ids":["1"]}'
+    calls: list[dict[str, object]] = []
+
+    def fake_post_json(url, payload, **kwargs):
+        calls.append({"url": url, "payload": payload, **kwargs})
+        return FakeHttpResponse(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": '{"asset":"AAPL","direction":"BULLISH","confidence":4,"reason":"DeepSeek test","supporting_evidence_ids":["1"]}'
+                        }
+                    }
+                ]
+            }
+        )
+
+    monkeypatch.setattr("marketscouts.llm._post_json", fake_post_json)
+
+    result = classify_bounded_json(
+        evidence_json,
+        provider="deepseek",
+        prompt_name="scout_classification",
+    )
+
+    assert result.asset == "AAPL"
+    assert result.direction == "BULLISH"
+    assert calls[0]["url"] == "https://api.deepseek.com/chat/completions"
+    assert calls[0]["headers"]["Authorization"] == "Bearer test-key"
+    assert calls[0]["payload"]["model"] == "deepseek-chat"
+    assert calls[0]["payload"]["response_format"] == {"type": "json_object"}
+
+
+def test_deepseek_requires_api_key(monkeypatch):
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+
+    with pytest.raises(LLMUnavailableError):
+        classify_bounded_json(
+            '{"asset":"AAPL","supporting_evidence_ids":["1"]}',
+            provider="deepseek",
+        )
 
 
 def test_load_prompt_template_reads_phase5_templates():

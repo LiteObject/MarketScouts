@@ -75,6 +75,39 @@ def test_insider_buys_runner_writes_signal_and_raw_events(tmp_path):
     assert all(event.asset == "AAPL" for event in raw_events)
 
 
+def test_insider_buys_runner_skips_malformed_filing(tmp_path):
+    database_path = tmp_path / "state.db"
+    init_db(database_path)
+    xml_text = (FIXTURE_DIR / "form4_aapl_buys.xml").read_text(encoding="utf-8")
+    valid_filing = Form4Filing(
+        accession_number="0000000000-26-000001",
+        filing_url="https://www.sec.gov/Archives/edgar/data/0000000000/000000000026000001/index.htm",
+        filed_at=BASE_TIME,
+        xml_text=xml_text,
+        xml_url="https://www.sec.gov/Archives/edgar/data/0000000000/000000000026000001/form4.xml",
+    )
+    malformed_filing = Form4Filing(
+        accession_number="0000000000-26-000002",
+        filing_url="https://www.sec.gov/Archives/edgar/data/0000000000/000000000026000002/index.htm",
+        filed_at=BASE_TIME,
+        xml_text="<ownershipDocument><issuer><issuerName>Bad XML</issuerName></issuer>",
+        xml_url="https://www.sec.gov/Archives/edgar/data/0000000000/000000000026000002/form4.xml",
+    )
+
+    result = run_insider_buys(
+        database_path=database_path,
+        filings=[valid_filing, malformed_filing],
+        dry_run=False,
+        now=BASE_TIME,
+    )
+
+    assert result["status"] == "signal_written"
+    assert result["filing_count"] == 2
+    assert result["skipped_filing_count"] == 1
+    assert len(result["skipped_filings"]) == 1
+    assert result["selected_signal"]["asset"] == "AAPL"
+
+
 def test_institutional_holdings_runner_detects_large_increase(tmp_path):
     database_path = tmp_path / "state.db"
     init_db(database_path)
@@ -140,3 +173,40 @@ def test_institutional_holdings_runner_detects_large_increase(tmp_path):
     signals = read_recent_signals(database_path, days=1, now=BASE_TIME)
     assert len(signals) == 1
     assert signals[0].scout == "institutional-holdings"
+
+
+def test_institutional_holdings_runner_skips_malformed_filing(tmp_path):
+    database_path = tmp_path / "state.db"
+    init_db(database_path)
+    current_xml = (FIXTURE_DIR / "thirteenf_current.xml").read_text(encoding="utf-8")
+    current_filing = ThirteenFFiling(
+        fund_name="Berkshire Hathaway",
+        cik="0001067983",
+        accession_number="0001067983-26-000010",
+        filing_url="https://www.sec.gov/Archives/edgar/data/1067983/000106798326000010/index.htm",
+        filed_at=BASE_TIME,
+        xml_text=current_xml,
+        xml_url="https://www.sec.gov/Archives/edgar/data/1067983/000106798326000010/current.xml",
+    )
+    malformed_previous_filing = ThirteenFFiling(
+        fund_name="Berkshire Hathaway",
+        cik="0001067983",
+        accession_number="0001067983-25-000099",
+        filing_url="https://www.sec.gov/Archives/edgar/data/1067983/000106798325000099/index.htm",
+        filed_at=BASE_TIME.replace(year=2025),
+        xml_text="<informationTable><infoTable><nameOfIssuer>Broken</nameOfIssuer></informationTable>",
+        xml_url="https://www.sec.gov/Archives/edgar/data/1067983/000106798325000099/previous.xml",
+    )
+
+    result = run_institutional_holdings(
+        database_path=database_path,
+        watchlist=[("Berkshire Hathaway", "0001067983")],
+        filings_by_cik={"0001067983": (current_filing, malformed_previous_filing)},
+        dry_run=False,
+        now=BASE_TIME,
+    )
+
+    assert result["status"] == "no_signal"
+    assert result["fund_count"] == 1
+    assert result["skipped_fund_count"] == 1
+    assert len(result["skipped_funds"]) == 1

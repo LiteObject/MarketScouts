@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+import xml.etree.ElementTree as ET
 
 from ..config import RuntimeConfig
 from ..db import (
@@ -23,6 +24,7 @@ from ..sources.sec import (
     pick_best_13f_change,
 )
 from .base import Agent
+from .llm_refinement import apply_llm_result_to_payload, refine_signal_with_llm
 
 DEFAULT_FUND_WATCHLIST: list[tuple[str, str]] = [
     ("Berkshire Hathaway", "0001067983"),
@@ -33,7 +35,7 @@ DEFAULT_FUND_WATCHLIST: list[tuple[str, str]] = [
 ]
 
 
-def run_institutional_holdings(
+def run_institutional_holdings(  # pylint: disable=too-many-statements
     database_path: Path,
     min_change_usd: float = 50_000_000,
     user_agent: str = "MarketScouts contact@example.com",
@@ -43,6 +45,8 @@ def run_institutional_holdings(
         Mapping[str, tuple[ThirteenFFiling | None, ThirteenFFiling | None]] | None
     ) = None,
     now: datetime | None = None,
+    model_settings: Mapping[str, Any] | None = None,
+    use_llm: bool = False,
 ) -> dict[str, Any]:
     started_at = now or utc_now()
     run_id = start_agent_run(database_path, "institutional-holdings", started_at)
@@ -54,6 +58,7 @@ def run_institutional_holdings(
         all_changes: list[ThirteenFHoldingChange] = []
         raw_event_rows: dict[tuple[str, str], int] = {}
         per_fund: list[dict[str, Any]] = []
+        skipped_funds: list[dict[str, Any]] = []
 
         for fund_name, cik in active_watchlist:
             current_filing: ThirteenFFiling | None = None
@@ -78,24 +83,74 @@ def run_institutional_holdings(
                 )
                 continue
 
-            current_holdings = parse_13f_information_table(
-                current_filing.xml_text,
-                fund_name=current_filing.fund_name,
-                cik=current_filing.cik,
-                accession_number=current_filing.accession_number,
-                filing_url=current_filing.filing_url,
-                filed_at=current_filing.filed_at,
-                xml_url=current_filing.xml_url,
-            )
-            previous_holdings = parse_13f_information_table(
-                previous_filing.xml_text,
-                fund_name=previous_filing.fund_name,
-                cik=previous_filing.cik,
-                accession_number=previous_filing.accession_number,
-                filing_url=previous_filing.filing_url,
-                filed_at=previous_filing.filed_at,
-                xml_url=previous_filing.xml_url,
-            )
+            try:
+                current_holdings = parse_13f_information_table(
+                    current_filing.xml_text,
+                    fund_name=current_filing.fund_name,
+                    cik=current_filing.cik,
+                    accession_number=current_filing.accession_number,
+                    filing_url=current_filing.filing_url,
+                    filed_at=current_filing.filed_at,
+                    xml_url=current_filing.xml_url,
+                )
+            except ET.ParseError as exc:
+                skipped_funds.append(
+                    {
+                        "fund_name": fund_name,
+                        "cik": cik,
+                        "which": "current",
+                        "accession_number": current_filing.accession_number,
+                        "filing_url": current_filing.filing_url,
+                        "xml_url": current_filing.xml_url,
+                        "reason": "malformed_xml",
+                        "error": str(exc),
+                    }
+                )
+                per_fund.append(
+                    {
+                        "fund_name": fund_name,
+                        "cik": cik,
+                        "status": "malformed_filing",
+                        "which": "current",
+                        "error": str(exc),
+                    }
+                )
+                continue
+
+            try:
+                previous_holdings = parse_13f_information_table(
+                    previous_filing.xml_text,
+                    fund_name=previous_filing.fund_name,
+                    cik=previous_filing.cik,
+                    accession_number=previous_filing.accession_number,
+                    filing_url=previous_filing.filing_url,
+                    filed_at=previous_filing.filed_at,
+                    xml_url=previous_filing.xml_url,
+                )
+            except ET.ParseError as exc:
+                skipped_funds.append(
+                    {
+                        "fund_name": fund_name,
+                        "cik": cik,
+                        "which": "previous",
+                        "accession_number": previous_filing.accession_number,
+                        "filing_url": previous_filing.filing_url,
+                        "xml_url": previous_filing.xml_url,
+                        "reason": "malformed_xml",
+                        "error": str(exc),
+                    }
+                )
+                per_fund.append(
+                    {
+                        "fund_name": fund_name,
+                        "cik": cik,
+                        "status": "malformed_filing",
+                        "which": "previous",
+                        "error": str(exc),
+                    }
+                )
+                continue
+
             fund_changes = compare_13f_holdings(current_holdings, previous_holdings)
             all_changes.extend(fund_changes)
 
@@ -127,6 +182,15 @@ def run_institutional_holdings(
             signal, signal_payload = _build_holdings_signal(
                 best_change, raw_event_rows, started_at
             )
+            signal, llm_metadata = refine_signal_with_llm(
+                signal,
+                _holdings_evidence(best_change, signal.asset),
+                enabled=use_llm,
+                model_settings=model_settings,
+            )
+            signal_payload = apply_llm_result_to_payload(
+                signal_payload, signal, llm_metadata
+            )
             if not dry_run:
                 signal_id = insert_signal(database_path, signal)
                 selected_signal = {**signal_payload, "id": signal_id}
@@ -147,6 +211,8 @@ def run_institutional_holdings(
             "per_fund": per_fund,
             "selected_signal": selected_signal,
             "raw_event_count": len(raw_event_rows),
+            "skipped_fund_count": len(skipped_funds),
+            "skipped_funds": skipped_funds,
         }
 
         finish_agent_run(database_path, run_id, "completed", finished_at=started_at)
@@ -168,6 +234,7 @@ def print_institutional_holdings_result(
         return
 
     status = result["status"]
+    skipped_fund_count = int(result.get("skipped_fund_count", 0))
     if status == "signal_written" and result.get("selected_signal"):
         signal = result["selected_signal"]
         print(
@@ -186,6 +253,9 @@ def print_institutional_holdings_result(
         print(signal["reason"])
     else:
         print("No institutional holding change met the threshold.")
+
+    if skipped_fund_count:
+        print(f"Skipped {skipped_fund_count} malformed 13F filing pair(s).")
 
 
 class InstitutionalHoldingsScout(Agent):
@@ -213,9 +283,26 @@ class InstitutionalHoldingsScout(Agent):
             ),
             dry_run=self.dry_run,
             now=self.now,
+            model_settings=self.config.model,
+            use_llm=bool(scout_config.get("use_llm", False)),
         )
         print_institutional_holdings_result(result, as_json=self.as_json)
         return 0
+
+
+def _holdings_evidence(change: ThirteenFHoldingChange, asset: str) -> dict[str, Any]:
+    return {
+        "scout": "institutional-holdings",
+        "asset": asset,
+        "asset_class": AssetClass.equity.value,
+        "fund_name": change.fund_name,
+        "cik": change.cik,
+        "cusip": change.cusip,
+        "change_type": change.change_type,
+        "current_value_usd": change.current_value_usd,
+        "previous_value_usd": change.previous_value_usd,
+        "delta_usd": change.delta_usd,
+    }
 
 
 def _serialize_change(change: ThirteenFHoldingChange | None) -> dict[str, Any] | None:

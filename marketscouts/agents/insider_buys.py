@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
+import xml.etree.ElementTree as ET
 
 from ..config import RuntimeConfig
 from ..db import (
@@ -26,6 +27,7 @@ from ..sources.sec import (
     role_seniority,
 )
 from .base import Agent
+from .llm_refinement import apply_llm_result_to_payload, refine_signal_with_llm
 
 
 def run_insider_buys(
@@ -36,6 +38,8 @@ def run_insider_buys(
     dry_run: bool = False,
     filings: Sequence[Form4Filing] | None = None,
     now: datetime | None = None,
+    model_settings: Mapping[str, Any] | None = None,
+    use_llm: bool = False,
 ) -> dict[str, Any]:
     started_at = now or utc_now()
     run_id = start_agent_run(database_path, "insider-buys", started_at)
@@ -52,15 +56,29 @@ def run_insider_buys(
 
         parsed_transactions: list[Form4Transaction] = []
         raw_event_rows: dict[str, int] = {}
+        skipped_filings: list[dict[str, Any]] = []
 
         for filing in filings_to_process:
-            filing_transactions = parse_form4_xml(
-                filing.xml_text,
-                accession_number=filing.accession_number,
-                filing_url=filing.filing_url,
-                filed_at=filing.filed_at,
-                xml_url=filing.xml_url,
-            )
+            try:
+                filing_transactions = parse_form4_xml(
+                    filing.xml_text,
+                    accession_number=filing.accession_number,
+                    filing_url=filing.filing_url,
+                    filed_at=filing.filed_at,
+                    xml_url=filing.xml_url,
+                )
+            except ET.ParseError as exc:
+                skipped_filings.append(
+                    {
+                        "accession_number": filing.accession_number,
+                        "filing_url": filing.filing_url,
+                        "xml_url": filing.xml_url,
+                        "reason": "malformed_xml",
+                        "error": str(exc),
+                    }
+                )
+                continue
+
             parsed_transactions.extend(filing_transactions)
 
         if not dry_run:
@@ -88,6 +106,15 @@ def run_insider_buys(
                 raw_event_rows,
                 started_at,
             )
+            signal, llm_metadata = refine_signal_with_llm(
+                signal,
+                _insider_evidence(qualifying_group, signal.asset),
+                enabled=use_llm,
+                model_settings=model_settings,
+            )
+            signal_payload = apply_llm_result_to_payload(
+                signal_payload, signal, llm_metadata
+            )
             if not dry_run:
                 signal_id = insert_signal(database_path, signal)
                 selected_signal = {**signal_payload, "id": signal_id}
@@ -108,6 +135,8 @@ def run_insider_buys(
             "qualifying_group_count": len(qualifying_groups),
             "selected_signal": selected_signal,
             "raw_event_count": len(raw_event_rows),
+            "skipped_filing_count": len(skipped_filings),
+            "skipped_filings": skipped_filings,
         }
 
         finish_agent_run(database_path, run_id, "completed", finished_at=started_at)
@@ -127,6 +156,7 @@ def print_insider_buys_result(result: dict[str, Any], as_json: bool = False) -> 
         return
 
     status = result["status"]
+    skipped_filing_count = int(result.get("skipped_filing_count", 0))
     if status == "signal_written" and result.get("selected_signal"):
         signal = result["selected_signal"]
         print(
@@ -146,6 +176,9 @@ def print_insider_buys_result(result: dict[str, Any], as_json: bool = False) -> 
     else:
         print("No qualifying insider buy met the threshold.")
 
+    if skipped_filing_count:
+        print(f"Skipped {skipped_filing_count} malformed Form 4 filing(s).")
+
 
 class InsiderBuyScout(Agent):
     name = "insider-buys"
@@ -163,19 +196,42 @@ class InsiderBuyScout(Agent):
         self.now = now
 
     def run(self) -> int:
+        scout_config = self.config.scouts.get("insider_buys", {})
         result = run_insider_buys(
             database_path=self.config.database_path,
-            min_buy_usd=float(
-                self.config.scouts.get("insider_buys", {}).get("min_buy_usd", 100_000)
-            ),
+            min_buy_usd=float(scout_config.get("min_buy_usd", 100_000)),
             user_agent=str(
                 self.config.sec.get("user_agent", "MarketScouts contact@example.com")
             ),
             dry_run=self.dry_run,
             now=self.now,
+            model_settings=self.config.model,
+            use_llm=bool(scout_config.get("use_llm", False)),
         )
         print_insider_buys_result(result, as_json=self.as_json)
         return 0
+
+
+def _insider_evidence(group: Sequence[Form4Transaction], asset: str) -> dict[str, Any]:
+    return {
+        "scout": "insider-buys",
+        "asset": asset,
+        "asset_class": AssetClass.equity.value,
+        "transactions": [
+            {
+                "insider_name": transaction.insider_name,
+                "role": classify_form4_role(transaction.role),
+                "transaction_code": transaction.transaction_code,
+                "shares": transaction.shares,
+                "price_per_share": transaction.price_per_share,
+                "transaction_value_usd": transaction.transaction_value_usd,
+                "transaction_date": format_datetime(transaction.transaction_date),
+                "issuer_name": transaction.issuer_name,
+                "ticker": transaction.ticker,
+            }
+            for transaction in group
+        ],
+    }
 
 
 def _transaction_to_raw_event(transaction: Form4Transaction) -> RawEvent:

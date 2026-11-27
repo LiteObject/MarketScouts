@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from ..config import RuntimeConfig
 from ..db import (
@@ -20,6 +20,7 @@ from ..sources.federal_reserve import (
     fetch_recent_fed_speeches,
 )
 from .base import Agent
+from .llm_refinement import apply_llm_result_to_payload, refine_signal_with_llm
 
 FED_POLICY_ASSET = "FED_POLICY"
 
@@ -31,6 +32,8 @@ def run_fed_tone(
     dry_run: bool = False,
     speeches: Sequence[FedSpeech] | None = None,
     now: datetime | None = None,
+    model_settings: Mapping[str, Any] | None = None,
+    use_llm: bool = False,
 ) -> dict[str, Any]:
     started_at = now or utc_now()
     run_id = start_agent_run(database_path, "fed-tone", started_at)
@@ -82,6 +85,16 @@ def run_fed_tone(
                 speeches=speeches_to_process,
                 raw_event_rows=raw_event_rows,
                 started_at=started_at,
+            )
+            signal, llm_metadata = refine_signal_with_llm(
+                signal,
+                _fed_evidence(speeches_to_process, speech_summaries),
+                enabled=use_llm,
+                model_settings=model_settings,
+                prompt_name="fed_classification",
+            )
+            signal_payload = apply_llm_result_to_payload(
+                signal_payload, signal, llm_metadata
             )
             if not dry_run:
                 signal_id = insert_signal(database_path, signal)
@@ -166,9 +179,33 @@ class FedToneScout(Agent):
             ),
             dry_run=self.dry_run,
             now=self.now,
+            model_settings=self.config.model,
+            use_llm=bool(scout_config.get("use_llm", False)),
         )
         print_fed_tone_result(result, as_json=self.as_json)
         return 0
+
+
+def _fed_evidence(
+    speeches: Sequence[FedSpeech], speech_summaries: list[dict[str, Any]]
+) -> dict[str, Any]:
+    return {
+        "scout": "fed-tone",
+        "asset": FED_POLICY_ASSET,
+        "asset_class": AssetClass.macro.value,
+        "speech_count": len(speech_summaries),
+        "speeches": [
+            {
+                "title": speech.title,
+                "speaker": speech.speaker,
+                "published_at": format_datetime(speech.published_at),
+                "body_preview": speech.body_text[:1500],
+                "deterministic_tone": summary["direction"],
+                "deterministic_excerpt": summary["excerpt"],
+            }
+            for speech, summary in list(zip(speeches, speech_summaries))[:5]
+        ],
+    }
 
 
 def _speech_to_raw_event(
